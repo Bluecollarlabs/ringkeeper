@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Local-LLM morning note + Q&A over DERIVED sleep metrics (Ollama on this PC only).
+"""Local-LLM morning note + Q&A over DERIVED sleep metrics (Ollama or AMD Lemonade on this PC only).
 
 Health data never leaves the house: the only network call is an HTTP POST to a local
-Ollama server, and the URL is checked to be loopback (127.0.0.1 / ::1 / localhost)
+LLM server (Ollama, or AMD Lemonade / another OpenAI-compatible server; see ai_backend.py), and the URL is checked to be loopback (127.0.0.1 / ::1 / localhost)
 before anything is sent. No cloud API, no fallbacks to remote services.
 
 What the model sees (build_context): per-night summary numbers from data/nightly.json
@@ -16,32 +16,33 @@ Usage (from repo root):
     python3 -I tools/analysis/ai_note.py ask "Why was my HRV lower last night?" [--json]
     python3 -I tools/analysis/ai_note.py context        # print the exact JSON the model gets
 
-`note` always prints a note and exits 0: if Ollama is down, times out, or the reply fails the
+`note` always prints a note and exits 0: if the local AI server is down, times out, or the reply fails the
 strict check (≤4 model lines + fixed disclaimer line, length caps, no diagnosis words, numbers
 must come from the context), it falls back to the sleep_note.py template (source="template").
-Env: RINGKEEPER_AI_URL (default http://127.0.0.1:11434), RINGKEEPER_AI_MODEL.
+Env: RINGKEEPER_AI_PROVIDER (ollama | lemonade, default ollama), RINGKEEPER_AI_URL, RINGKEEPER_AI_MODEL
+(defaults per provider in ai_backend.PROVIDERS; ollama: http://127.0.0.1:11434).
 """
 import argparse
 import datetime as dt
-import ipaddress
 import json
 import os
 import re
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ai_backend as AB  # noqa: E402
 import baselines as B  # noqa: E402
 import common as C  # noqa: E402
 import sleep_note as SN  # noqa: E402
 
-DEFAULT_URL = os.environ.get('RINGKEEPER_AI_URL', 'http://127.0.0.1:11434')
-# qwen3 4B instruct-2507 (Q4_K_M, 2.5 GB file, ~3.2 GB loaded at 4k ctx): fits the RTX 3050 6 GB
-# fully on GPU with room to spare; non-thinking variant -> short, direct answers. See README.
-DEFAULT_MODEL = os.environ.get('RINGKEEPER_AI_MODEL', 'qwen3:4b-instruct-2507-q4_K_M')
+# Provider/URL/model: RINGKEEPER_AI_PROVIDER / _URL / _MODEL, else the per-provider defaults in ai_backend.
+# Ollama default: qwen3 4B instruct-2507 (Q4_K_M, 2.5 GB file, ~3.2 GB loaded at 4k ctx): fits a 6 GB GPU
+# fully with room to spare; non-thinking variant -> short, direct answers. Lemonade default: the same
+# weights (unsloth Qwen3-4B-Instruct-2507 Q4_K_M GGUF). See README.
+try:
+    DEFAULT_PROVIDER, DEFAULT_URL, DEFAULT_MODEL = AB.resolve()
+except AB.AIError:  # bad RINGKEEPER_AI_PROVIDER: don't crash importers (dash_api); every call reports it
+    DEFAULT_PROVIDER, DEFAULT_URL, DEFAULT_MODEL = os.environ.get('RINGKEEPER_AI_PROVIDER'), None, None
 AI_NOTE_JSON = os.path.join(C.DATA_DIR, 'ai_note.json')
 DISCLAIMER = 'Local AI summary of ring estimates, for awareness only, not medical advice.'
 MAX_MODEL_LINES = 4          # + the fixed disclaimer line = 5
@@ -49,7 +50,7 @@ MAX_LINE_CHARS = 220
 MAX_NOTE_CHARS = 700
 MAX_ANSWER_LINES = 8
 MAX_ANSWER_CHARS = 1200
-NUM_CTX = 4096
+NUM_CTX = AB.NUM_CTX
 
 # Words that would turn an awareness note into a medical claim. Matched case-insensitively
 # as word prefixes ("diagnos" catches diagnose/diagnosis/diagnosed).
@@ -97,8 +98,8 @@ SYSTEM_ASK = (
 )
 
 
-class AIError(Exception):
-    pass
+AIError = AB.AIError
+assert_loopback = AB.assert_loopback
 
 
 # ------------------------------------------------------------------ context (derived only)
@@ -190,50 +191,11 @@ def build_context(nights, cycle_log=None, with_cycle=True):
 
 # ------------------------------------------------------------------ local HTTP client
 
-def assert_loopback(url):
-    """Refuse anything that is not this machine: the privacy guarantee lives here."""
-    u = urllib.parse.urlparse(url)
-    if u.scheme not in ('http', 'https') or not u.hostname:
-        raise AIError(f'bad AI url: {url!r}')
-    h = u.hostname
-    if h == 'localhost':
-        return
-    try:
-        if ipaddress.ip_address(h).is_loopback:
-            return
-    except ValueError:
-        pass
-    raise AIError(f'refusing non-loopback AI endpoint {h!r}: health data stays on this PC')
-
-
-def chat(messages, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, num_predict=220, temperature=0.4):
-    assert_loopback(url)
-    body = json.dumps({
-        'model': model, 'messages': messages, 'stream': False,
-        'options': {'temperature': temperature, 'num_predict': num_predict, 'num_ctx': NUM_CTX, 'seed': 7},
-        'keep_alive': '10m',
-    }).encode()
-    req = urllib.request.Request(url.rstrip('/') + '/api/chat', data=body,
-                                 headers={'Content-Type': 'application/json'}, method='POST')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never via a proxy
-    t0 = time.monotonic()
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            j = json.loads(resp.read().decode('utf-8'))
-    except urllib.error.HTTPError as e:
-        with e:
-            detail = e.read(300).decode('utf-8', 'replace')
-        raise AIError(f'HTTP {e.code}: {detail}') from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise AIError(f'{type(e).__name__}: {e}') from None
-    if j.get('error'):
-        raise AIError(str(j['error']))
-    text = ((j.get('message') or {}).get('content') or '')
-    text = re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip()
-    ec, ed = j.get('eval_count'), j.get('eval_duration')
-    stats = {'model': j.get('model', model), 'wall_s': round(time.monotonic() - t0, 2),
-             'eval_tokens': ec, 'tokens_per_s': round(ec / ed * 1e9, 1) if ec and ed else None}
-    return text, stats
+def chat(messages, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, num_predict=220, temperature=0.4,
+         provider=DEFAULT_PROVIDER):
+    """One non-streaming chat turn on the configured loopback server (see ai_backend.py)."""
+    return AB.chat(messages, provider=provider, url=url, model=model, timeout=timeout,
+                   num_predict=num_predict, temperature=temperature)
 
 
 # ------------------------------------------------------------------ strict output check
@@ -340,13 +302,13 @@ def _ctx_json(ctx):
     return json.dumps(ctx, separators=(',', ':'), ensure_ascii=False)
 
 
-def make_note(nights, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, cycle_log=None):
+def make_note(nights, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, cycle_log=None, provider=DEFAULT_PROVIDER):
     """Always returns a note dict; source='ai' or 'template' (with `ai_error`)."""
     now = C.iso(dt.datetime.now(C.TZ).timestamp())
     tmpl = SN.build_note(nights)
     ctx = build_context(nights, cycle_log)
     night_date = (ctx or {}).get('night', {}).get('date_woke')
-    base = {'generated': now, 'night_date': night_date, 'model': model, 'local_only': True}
+    base = {'generated': now, 'night_date': night_date, 'model': model, 'provider': provider, 'local_only': True}
     if ctx is None:
         return base | {'source': 'template', 'text': tmpl['text'], 'lines': tmpl['text'].split('\n'),
                        'ai_error': 'no nights'}
@@ -356,7 +318,7 @@ def make_note(nights, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, cycle_lo
     err, stats, rejected = None, {}, []
     for attempt in range(2):  # one retry with a nudge if the check fails
         try:
-            text, stats = chat(msgs, url=url, model=model, timeout=timeout)
+            text, stats = chat(msgs, url=url, model=model, timeout=timeout, provider=provider)
         except AIError as e:
             err = str(e)
             break  # server down / timeout: do not wait twice
@@ -373,10 +335,10 @@ def make_note(nights, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=90, cycle_lo
                    'ai_error': err, 'rejected': rejected, 'stats': stats}
 
 
-def ask(nights, question, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=120, cycle_log=None):
+def ask(nights, question, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=120, cycle_log=None, provider=DEFAULT_PROVIDER):
     question = (question or '').strip()[:500]
     ctx = build_context(nights, cycle_log)
-    out = {'question': question, 'model': model, 'local_only': True,
+    out = {'question': question, 'model': model, 'provider': provider, 'local_only': True,
            'generated': C.iso(dt.datetime.now(C.TZ).timestamp())}
     if not question:
         return out | {'ok': False, 'answer': 'Ask a question about your sleep data.', 'error': 'empty question'}
@@ -386,9 +348,10 @@ def ask(nights, question, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=120, cyc
     msgs = [{'role': 'system', 'content': SYSTEM_ASK},
             {'role': 'user', 'content': 'Data (JSON):\n' + _ctx_json(ctx) + '\n\nQuestion: ' + question}]
     try:
-        text, stats = chat(msgs, url=url, model=model, timeout=timeout, num_predict=320, temperature=0.3)
+        text, stats = chat(msgs, url=url, model=model, timeout=timeout, num_predict=320, temperature=0.3,
+                           provider=provider)
     except AIError as e:
-        return out | {'ok': False, 'answer': 'The local AI is not reachable right now (is ollama running?).',
+        return out | {'ok': False, 'answer': f'The local AI is not reachable right now (is {provider} running?).',
                       'error': str(e)}
     lines, err = check_answer(text)
     if not lines:
@@ -401,18 +364,24 @@ def ask(nights, question, url=DEFAULT_URL, model=DEFAULT_MODEL, timeout=120, cyc
 # ------------------------------------------------------------------ CLI
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='local-LLM sleep note / Q&A (Ollama on loopback only)')
+    ap = argparse.ArgumentParser(description='local-LLM sleep note / Q&A (Ollama or Lemonade, loopback only)')
     ap.add_argument('cmd', nargs='?', default='note', choices=('note', 'ask', 'context'))
     ap.add_argument('question', nargs='?', default='')
     ap.add_argument('--nightly', default=C.NIGHTLY_JSON)
     ap.add_argument('--json-out', default=AI_NOTE_JSON, help="note: where to write JSON ('-' = don't)")
-    ap.add_argument('--url', default=DEFAULT_URL)
-    ap.add_argument('--model', default=DEFAULT_MODEL)
+    ap.add_argument('--provider', default=None, choices=sorted(AB.PROVIDERS),
+                    help=f'local AI server type (default: $RINGKEEPER_AI_PROVIDER or {AB.DEFAULT_PROVIDER})')
+    ap.add_argument('--url', default=None, help='server URL (default: $RINGKEEPER_AI_URL or the provider default)')
+    ap.add_argument('--model', default=None, help='model name (default: $RINGKEEPER_AI_MODEL or the provider default)')
     ap.add_argument('--timeout', type=float, default=None)
     ap.add_argument('--cycle-log', default=None)
     ap.add_argument('--json', action='store_true', help='print JSON instead of text')
     a = ap.parse_args(argv)
     try:
+        if a.provider and a.provider != DEFAULT_PROVIDER:  # switching provider on the CLI: its own defaults
+            a.provider, a.url, a.model = AB.resolve(a.provider, a.url, a.model, env={})
+        else:
+            a.provider, a.url, a.model = AB.resolve(a.provider, a.url, a.model)
         assert_loopback(a.url)
     except AIError as e:
         print(f'ai_note: {e}', file=sys.stderr)
@@ -422,10 +391,12 @@ def main(argv=None):
         print(json.dumps(build_context(nights, a.cycle_log), indent=1, ensure_ascii=False))
         return 0
     if a.cmd == 'ask':
-        res = ask(nights, a.question, url=a.url, model=a.model, timeout=a.timeout or 120, cycle_log=a.cycle_log)
+        res = ask(nights, a.question, url=a.url, model=a.model, timeout=a.timeout or 120, cycle_log=a.cycle_log,
+                  provider=a.provider)
         print(json.dumps(res, indent=1, ensure_ascii=False) if a.json else res['answer'])
         return 0 if res['ok'] else 1
-    note = make_note(nights, url=a.url, model=a.model, timeout=a.timeout or 90, cycle_log=a.cycle_log)
+    note = make_note(nights, url=a.url, model=a.model, timeout=a.timeout or 90, cycle_log=a.cycle_log,
+                     provider=a.provider)
     if a.json_out and a.json_out != '-':
         C.write_json_atomic(a.json_out, note)
     if note['source'] != 'ai':

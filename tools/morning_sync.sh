@@ -12,8 +12,8 @@
 # snapshot. A lock prevents two concurrent runs.
 #
 # Usage: tools/morning_sync.sh [--ai]     (env: SYNC_DEADLINE_S=300, RINGKEEPER_OURA_BIN=..., AI_TIMEOUT_S=120)
-#   --ai  also write a morning note with the LOCAL LLM (tools/analysis/ai_note.py -> Ollama on
-#         127.0.0.1 only; nothing leaves this PC). Never fatal: falls back to the template note.
+#   --ai  also write a morning note with the LOCAL LLM (tools/analysis/ai_note.py -> Ollama or AMD
+#         Lemonade on 127.0.0.1 only, per RINGKEEPER_AI_PROVIDER; nothing leaves this PC). Never fatal: falls back to the template note.
 # Exit: 0 ok · 2 sync failed / phone data missing or > 24 h old (analysis/export/backup still ran
 #       on existing data when there was any) ·
 #       3 export · 4 backup · 5 analysis failed · other = error
@@ -31,7 +31,8 @@ done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
-[[ -f "$ROOT/ringkeeper.env" ]] && source "$ROOT/ringkeeper.env"
+# set -a: export the RINGKEEPER_* settings so the Python tools (ai_note.py, ...) see them too
+[[ -f "$ROOT/ringkeeper.env" ]] && { set -a; source "$ROOT/ringkeeper.env"; set +a; }
 cd "$ROOT"
 OURA="${RINGKEEPER_OURA_BIN:-$ROOT/upstream/open_oura/target/release/oura}"
 KEY="$ROOT/secrets/ring.key"
@@ -91,7 +92,7 @@ NOTE="$(python3 -I "$ROOT/tools/analysis/sleep_note.py" --refresh --db "$DB" 2>>
   || { echo "morning_sync: analysis failed, see $LOG" >&2; exit 5; }
 printf '%s\n' "$NOTE" >>"$LOG"
 if (( USE_AI )); then
-  # local LLM note (loopback Ollama only); always exits 0 and falls back to the template note
+  # local LLM note (loopback Ollama or Lemonade, see RINGKEEPER_AI_PROVIDER); always exits 0 and falls back to the template note
   AI_NOTE="$(python3 -I "$ROOT/tools/analysis/ai_note.py" note --timeout "${AI_TIMEOUT_S:-120}" 2>>"$LOG")" \
     && [[ -n "$AI_NOTE" ]] && NOTE="$AI_NOTE"
   printf 'ai note:\n%s\n' "${AI_NOTE:-<none>}" >>"$LOG"

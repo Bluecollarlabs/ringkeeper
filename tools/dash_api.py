@@ -19,7 +19,7 @@ Routes
                          PIN = secrets/dashboard_pin (600; delete disabled without it). 5 wrong PINs
                          per 15 min (20/day) lock the endpoint.
 
-/api/ask calls tools/analysis/ai_note.py `ask` (Ollama on loopback only, derived metrics only;
+/api/ask calls tools/analysis/ai_note.py `ask` (Ollama or AMD Lemonade, loopback only, derived metrics only;
 the data/source.json mode decides which DB nightly.json was built from). Guards: JSON body
 <= 4 KB, question <= 300 chars, one model call at a time (429 when busy), global rate limit
 (6 asks / 60 s, 60 / day), cross-origin POSTs refused (Origin must match Host).
@@ -266,7 +266,7 @@ def make_handler(root, ask_fn, limiter, busy, priv=None):
             finally:
                 busy.release()
             out = {'answer': res.get('answer', ''), 'source': 'local AI', 'ok': bool(res.get('ok')),
-                   'model': res.get('model'), 'data_source': C.source_config()['mode'],
+                   'model': res.get('model'), 'provider': res.get('provider'), 'data_source': C.source_config()['mode'],
                    'wall_s': (res.get('stats') or {}).get('wall_s')}
             if not res.get('ok'):
                 out['error'] = res.get('error')

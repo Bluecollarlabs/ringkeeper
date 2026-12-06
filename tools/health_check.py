@@ -11,7 +11,9 @@ Read-only and offline (loopback HTTP only, no BLE). Checks:
              (skipped when none is decoded; reports its age)
   ingest     ringkeeper-ingest answers GET http://127.0.0.1:$RINGKEEPER_INGEST_PORT/v1/health (8092)
   dashboard  dash_api answers GET http://127.0.0.1:$RINGKEEPER_DASH_PORT/api/health (8091)
-  ollama     Ollama answers GET $RINGKEEPER_AI_URL/api/version (http://127.0.0.1:11434)
+  ollama     the local AI answers: Ollama GET $RINGKEEPER_AI_URL/api/version (http://127.0.0.1:11434), or
+  lemonade   with RINGKEEPER_AI_PROVIDER=lemonade, Lemonade GET $RINGKEEPER_AI_URL/health (the check is
+             named after the provider)
   disk       free space on the repo and backup filesystems >= 10 %
   backups    newest snapshot in $RINGKEEPER_BACKUP_DIR (~/backups/ringkeeper) is <= 2 days old
 Each issue: {check, severity (warn|error), message}. Not scheduled here (run it from cron/systemd timers if you like).
@@ -29,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, 'analysis'))
 sys.path.insert(0, HERE)
+import ai_backend as AB  # noqa: E402
 import common as C  # noqa: E402
 
 DATA_MAX_AGE_S = 24 * 3600
@@ -38,7 +41,12 @@ DISK_MIN_FREE_PCT = 10.0
 _ENV = os.environ.get
 URLS = {'ingest': f"http://127.0.0.1:{_ENV('RINGKEEPER_INGEST_PORT', '8092')}/v1/health",
         'dashboard': f"http://127.0.0.1:{_ENV('RINGKEEPER_DASH_PORT', '8091')}/api/health",
-        'ollama': _ENV('RINGKEEPER_AI_URL', 'http://127.0.0.1:11434').rstrip('/') + '/api/version'}
+        }
+try:
+    _P, _U, _ = AB.resolve()
+    URLS[_P] = AB.health_url(_P, _U)
+except AB.AIError:
+    URLS['local_ai'] = 'invalid RINGKEEPER_AI_PROVIDER'  # reported as a failed (warn) check
 BACKUP_DIR = os.path.expanduser(os.path.expandvars(_ENV('RINGKEEPER_BACKUP_DIR', '~/backups/ringkeeper')))
 
 
@@ -152,8 +160,8 @@ def run(now=None, cfg=None, urls=None, backup_dir=BACKUP_DIR, pc_db=C.PC_DB, ing
         db = os.path.join(os.path.dirname(pc_db), 'phone.db') if cfg['mode'] == 'phone' else pc_db
     add('data_age', lambda: check_data_age(cfg, now, pc_db, ingest), 'warn')
     add('battery', lambda: check_battery(db, now), 'warn')
-    for name in ('ingest', 'dashboard', 'ollama'):
-        add(name, lambda n=name: check_http(n, urls[n]), 'warn' if name == 'ollama' else 'error')
+    for name in urls:  # ingest + dashboard are errors; the local AI (named after its provider) only warns
+        add(name, lambda n=name: check_http(n, urls[n]), 'error' if name in ('ingest', 'dashboard') else 'warn')
     add('disk', lambda: check_disk(disk_paths or [ROOT, backup_dir]))
     add('backups', lambda: check_backups(backup_dir, now), 'warn')
     return {'ok': not issues, 'time': C.iso(now), 'data_source': cfg['mode'], 'issues': issues, 'checks': checks}

@@ -47,8 +47,9 @@ recovering:
 - **Your data stays with you.** It goes ring → your phone → your PC over a private
   [Tailscale](https://tailscale.com) link. Nothing is uploaded to Oura, us, or anyone else.
 - **Local AI.** The optional morning note and "ask a question" chat use a small model
-  running on your own PC through [Ollama](https://ollama.com). Only derived numbers are given
-  to the model, and the code refuses to talk to anything that isn't on your own machine.
+  running on your own PC through [Ollama](https://ollama.com) or
+  [AMD Lemonade](https://github.com/lemonade-sdk/lemonade) (your pick). Only derived numbers are
+  given to the model, and the code refuses to talk to anything that isn't on your own machine.
 - **Open formulas.** Every score is a few lines of Python you can read and argue with.
 - **Export or delete everything** from the dashboard at any time.
 
@@ -86,6 +87,67 @@ Every morning (cron or a systemd timer):
 tools/morning_sync.sh --ai     # decode → analyze → dashboard → backup → morning note
 ```
 
+## Run with AMD Lemonade
+
+[Lemonade](https://github.com/lemonade-sdk/lemonade) is AMD's open-source local LLM server. It
+speaks the OpenAI API and runs models with llama.cpp (Vulkan, ROCm, CUDA or CPU), and on Ryzen AI
+PCs it can also use the NPU. RingKeeper can use it instead of Ollama. Nothing else changes: the
+same derived numbers go in, the same safety checks run on what comes out, and the URL must still
+be on your own machine.
+
+**1. Install Lemonade.** Use the installer for your system from the
+[releases page](https://github.com/lemonade-sdk/lemonade/releases) (`.deb` for Debian/Ubuntu,
+`.rpm` for Fedora, `.msi` for Windows, `.pkg` for macOS). No-sudo option on any x86-64 Linux
+(this is what we tested):
+
+```sh
+V=2026.50.5; mkdir -p ~/.cache/lemonade-dl && cd ~/.cache/lemonade-dl
+curl -fLO https://github.com/lemonade-sdk/lemonade/releases/download/v$V/lemonade-embeddable-$V-ubuntu-x64.tar.gz
+mkdir -p ~/.local/opt && tar xzf lemonade-embeddable-$V-ubuntu-x64.tar.gz -C ~/.local/opt
+ln -sfn ~/.local/opt/lemonade-embeddable-$V-ubuntu-x64 ~/.local/opt/lemonade
+ln -sf ~/.local/opt/lemonade/lemond ~/.local/bin/lemond; ln -sf ~/.local/opt/lemonade/lemonade ~/.local/bin/lemonade
+```
+
+**2. Start the server (loopback only) and get a model.** We use the same weights as the Ollama
+default (Qwen3 4B Instruct 2507, Q4_K_M), so notes read the same:
+
+```sh
+lemond --host 127.0.0.1 --no-broadcast &       # listens on http://127.0.0.1:13305
+lemonade backends install llamacpp:vulkan      # AMD/Intel GPUs; llamacpp:rocm for ROCm, llamacpp:cuda for NVIDIA
+lemonade pull Qwen3-4B-Instruct-2507-GGUF
+```
+
+**3. Point RingKeeper at it** (in `ringkeeper.env`, or exported in your shell / systemd unit):
+
+```sh
+RINGKEEPER_AI_PROVIDER=lemonade
+RINGKEEPER_AI_URL=http://127.0.0.1:13305/api/v1     # the default for this provider; set only if different
+RINGKEEPER_AI_MODEL=Qwen3-4B-Instruct-2507-GGUF     # any model from `lemonade list`
+```
+
+**4. Check it:**
+
+```sh
+python3 -I tools/health_check.py --pretty                          # "lemonade": {"status": 200}
+python3 -I tools/analysis/ai_note.py ask "How did I sleep?"        # or add --provider lemonade to try it once
+python3 -I tools/bench_ai.py --markdown                            # Ollama vs Lemonade on your machine
+```
+
+Leaving `RINGKEEPER_AI_PROVIDER` unset keeps the old behaviour (Ollama on `127.0.0.1:11434`).
+Speed on our test PC: about the same time to first token as Ollama and ~8 % faster generation;
+see [docs/lemonade-benchmark.md](docs/lemonade-benchmark.md).
+
+**Troubleshooting**
+
+| Problem | Fix |
+| --- | --- |
+| `Connection refused` | Is `lemond` running? `lemonade status`. Recent Lemonade listens on port **13305**; older releases used **8000**, so set `RINGKEEPER_AI_URL=http://127.0.0.1:8000/api/v1` for those. |
+| `refusing non-loopback AI endpoint` | On purpose: RingKeeper only talks to `127.0.0.1`, `::1` or `localhost`. Run Lemonade on the same PC. |
+| `HTTP 404` / model not found | The model name must match `lemonade list` exactly (e.g. `Qwen3-4B-Instruct-2507-GGUF`). Pull it first. |
+| First answer is slow | The first request loads the model (a few seconds). The morning job's timeout (`AI_TIMEOUT_S`, 120 s) covers it. |
+| Slow answers (~15–30 tokens/s on a fast GPU) | The model is not on the GPU you expect. In **WSL2** there is usually no Vulkan driver, so `llamacpp:vulkan` quietly runs on the CPU: use `llamacpp:cuda` on NVIDIA, or install Mesa's Dozen Vulkan driver. On **Windows with an Intel iGPU plus a discrete GPU**, Vulkan uses device 0 (often the iGPU): list devices with `llama-server --list-devices` (in Lemonade's backend folder), then `lemonade load <model> --llamacpp vulkan --llamacpp-device Vulkan1`. On NVIDIA cards the CUDA backend was much faster than Vulkan in our tests. |
+| Note falls back to the template | Normal when the model's reply breaks a rule (too long, medical words, numbers not in your data). `ai_note.py --json` shows the reason under `rejected`. |
+
 ## Screenshots
 
 _Coming soon — dashboard (Today / Sleep / Readiness / Trends / AI) and the Android app._
@@ -103,7 +165,7 @@ _Coming soon — dashboard (Today / Sleep / Readiness / Trends / AI) and the And
 | `ui-mockup/` | The dashboard (static HTML/JS, installable as a PWA) with built-in demo data |
 | `patches/` | Optional workaround patch for a BlueZ 5.87 crash (Linux) — see `patches/README.md` |
 | `upstream/open_oura` | git submodule: the open_oura protocol library at a pinned, tested commit |
-| `docs/` | [Getting started](docs/GETTING-STARTED.md) · [Phone setup](docs/PHONE-SETUP.md) · [Local AI](docs/LOCAL-AI.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) |
+| `docs/` | [Getting started](docs/GETTING-STARTED.md) · [Phone setup](docs/PHONE-SETUP.md) · [Local AI](docs/LOCAL-AI.md) · [Lemonade benchmark](docs/lemonade-benchmark.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) |
 
 ## Safety and privacy notes
 

@@ -793,7 +793,7 @@
   const needsNights = (what, n) => `<div class="card mode-note"><b>Needs more nights</b><p>${/[.!?]$/.test(what) ? what : what + ' needs more data.'} Only <b>${nNights(REAL.j.nights)}</b> of real ring data so far; this needs about ${n}.</p></div>`;
   const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function noteCard(R) {
-    // local-AI note (Ollama on this PC) when exported for this night; template note is the fallback
+    // local-AI note (Ollama or AMD Lemonade on this PC) when exported for this night; template note is the fallback
     const ai = R.aiNote && R.aiNote.text ? R.aiNote : null, N = ai || R.note;
     if (!N || !N.text) return '';
     const lines = N.lines || N.text.split('\n');
@@ -1189,7 +1189,7 @@ python3 -I tools/analysis/cycle.py --log-end YYYY-MM-DD</pre>
       <form class="composer" id="askForm" autocomplete="off">
         <div class="chips">${REAL_CHIPS.map(t => `<button type="button" class="chip" data-ask="${esc(t)}">${esc(t)}</button>`).join('')}</div>
         <div class="box"><input type="text" id="askInput" maxlength="${MAX_Q}" placeholder="Ask about your sleep, HRV, heart rate…" aria-label="Message"${CHAT.busy ? ' disabled' : ''}><button class="send live" type="submit" aria-label="Send"${CHAT.busy ? ' disabled' : ''}>${I.send}</button></div>
-        <div class="note">Answered by a local model on this PC (Ollama) from derived numbers only.</div>
+        <div class="note">Answered by a local model on this PC (Ollama or AMD Lemonade) from derived numbers only.</div>
       </form>`;
     const f = $('#askForm');
     f.addEventListener('submit', e => { e.preventDefault(); askAI($('#askInput').value); });
@@ -1207,7 +1207,7 @@ python3 -I tools/analysis/cycle.py --log-end YYYY-MM-DD</pre>
       const r = await fetch('api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }), signal: ctl.signal, cache: 'no-store' });
       clearTimeout(to);
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.answer) m = { text: j.answer, err: !j.ok, cite: `${j.source || 'local AI'}${j.model ? ' · ' + j.model : ''}${j.wall_s ? ' · ' + j.wall_s + ' s' : ''} · not medical advice` };
+      if (r.ok && j.answer) m = { text: j.answer, err: !j.ok, cite: `${j.source || 'local AI'}${j.provider ? ' · ' + j.provider : ''}${j.model ? ' · ' + j.model : ''}${j.wall_s ? ' · ' + j.wall_s + ' s' : ''} · not medical advice` };
       else m = { text: j.error || `The local AI server answered ${r.status}.`, err: true };
     } catch (e) {
       m = { text: e.name === 'AbortError' ? 'The local AI took too long to answer. Try again in a moment.' : 'Can’t reach the local AI server (are you offline, or is the PC asleep?).', err: true };

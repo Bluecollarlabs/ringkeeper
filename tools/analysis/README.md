@@ -33,12 +33,14 @@ Scripts add their own directory to `sys.path`, so they work under `python3 -I`.
 | `stages.py` | heuristic staging (30-s epochs + Oura-app-style 5-min view), sanity checks, self-evaluation text |
 | `baselines.py` | 14/30-night rolling median/MAD baselines, ±2 MAD flags, "need N more nights" |
 | `sleep_note.py` | ≤5-line plain-English morning note (chat/SMS-friendly) + JSON |
-| `ai_note.py` | optional **local-LLM** morning note + `ask` Q&A over derived metrics (Ollama on 127.0.0.1 only; template fallback) |
+| `ai_note.py` | optional **local-LLM** morning note + `ask` Q&A over derived metrics (Ollama or AMD Lemonade on 127.0.0.1 only; template fallback) |
+| `ai_backend.py` | provider layer for `ai_note.py`: `RINGKEEPER_AI_PROVIDER=ollama` (default, native API) or `lemonade` (OpenAI-compatible `/chat/completions`); loopback check |
 | `weekly.py` | ≤ 8-line weekly summary (chat/SMS-friendly text) + `data/weekly.json`: avg sleep, RHR/HRV vs prior week, best/shortest night, bedtime consistency |
 | `day.py` | per-calendar-day steps (**estimated**), active minutes/kcal, intensity, daytime HR, exercise sessions, wear time + evening wind-down → `data/days.json` |
 | `readiness.py` | readiness score 0–100 (**our formula, not Oura's**) with per-contributor breakdown; "calibrating"/provisional until 5 baseline nights |
 | `../privacy.py` | data export ZIP + recoverable delete (moves to trash, never hard-deletes); dashboard PIN |
-| `../health_check.py` | data age, ring battery, ingest/dashboard/ollama up, disk, backups → JSON |
+| `../health_check.py` | data age, ring battery, ingest/dashboard/local AI (ollama or lemonade) up, disk, backups → JSON |
+| `../bench_ai.py` | Ollama vs Lemonade speed benchmark on a synthetic prompt (see docs/lemonade-benchmark.md) |
 | `../dash_api.py` | dashboard server: static `ui-mockup/` + `POST /api/ask` (local AI chat), loopback only |
 | `cycle.py` | cycle awareness: temp deviation, biphasic shift (3-over-6 + smoothed), ovulation estimate, phase, next-period prediction, fertile window (estimate). **Not contraception.** |
 
@@ -161,7 +163,8 @@ model are in [`docs/LOCAL-AI.md`](../../docs/LOCAL-AI.md). In short:
   then fall back to the `sleep_note.py` template (`source: "template"`, `ai_error`).
 - `ask`: same context, ≤ 8 lines, named illnesses/diagnoses/doses → canned "ask a qualified
   professional" reply. Exit 1 when no model answer is returned.
-- Tests: `tests/test_ai_note.py` (mock Ollama HTTP server on 127.0.0.1, synthetic nights).
+- Tests: `tests/test_ai_note.py` (mock Ollama HTTP server on 127.0.0.1, synthetic nights) and
+  `tests/test_ai_backend.py` (provider selection + mock Lemonade/OpenAI-compatible server).
 
 ## Weekly summary (`weekly.py`)
 

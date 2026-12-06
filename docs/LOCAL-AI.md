@@ -1,4 +1,8 @@
-# Local AI notes (Ollama, user-space, loopback only)
+# Local AI notes (Ollama or AMD Lemonade, user-space, loopback only)
+
+> Prefer AMD Lemonade? Set `RINGKEEPER_AI_PROVIDER=lemonade`; see README § "Run with AMD Lemonade"
+> and [lemonade-benchmark.md](lemonade-benchmark.md). The provider layer is
+> `tools/analysis/ai_backend.py` (Ollama native API, or any OpenAI-compatible loopback server).
 
 Health data must never leave the house. The optional AI morning note and Q&A run on your own PC
 with Ollama bound to `127.0.0.1:11434` (`RINGKEEPER_AI_URL`). Reference machine: a mid-range

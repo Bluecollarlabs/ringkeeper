@@ -79,7 +79,7 @@ Treat upstream as third-party code: read diffs before bumping the pin.
    activity and estimated steps, cycle awareness. Transparent formulas, **not** Oura's scores.
 6. **Dashboard (`ui-mockup/` + `tools/dash_api.py`)** — static PWA + a small loopback API
    (`/api/health`, `/api/ask`, `/api/export`, `/api/delete` with PIN and rate limits).
-7. **Local AI (`tools/analysis/ai_note.py`)** — Ollama on loopback; compact JSON of last night
+7. **Local AI (`tools/analysis/ai_note.py` + `ai_backend.py`)** — Ollama or AMD Lemonade on loopback; compact JSON of last night
    + baselines → short note / Q&A, with output checks and a template fallback.
 8. **Ops** — `tools/morning_sync.sh` (sync/decode → analysis → export → backup → note),
    `tools/backup.sh` (SQLite online backup, 14-day rotation), `tools/health_check.py`.
